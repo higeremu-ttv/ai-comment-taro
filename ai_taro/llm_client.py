@@ -112,6 +112,9 @@ def gemini_search_answer(api_key: str, model: str, system_prompt: str,
             "generationConfig": {"temperature": 0.7, "maxOutputTokens": 2048},
         }
         resp = requests.post(url, json=payload, timeout=timeout)
+        if resp.status_code == 402:  # v4.65
+            usage_meter.billing_notice()
+            return None
         if resp.status_code != 200:
             logger.warning(f"検索グラウンディング エラー: HTTP {resp.status_code} {resp.text[:200]}")
             return None

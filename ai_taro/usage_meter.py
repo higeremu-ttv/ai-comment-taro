@@ -125,3 +125,27 @@ def report_lines(usd_jpy: float = 150.0, title: str = "ここまで") -> list:
 def log_report(usd_jpy: float = 150.0, title: str = "ここまで"):
     for line in report_lines(usd_jpy, title):
         logger.info(line)
+
+
+# v4.65: 前払いクレジット切れ（HTTP 402）を日本語で知らせる
+BILLING_NOTICE = ("Gemini の前払いクレジットが切れました。Google AI Studio の支払いの画面でクレジットを追加してください。"
+                  "追加するまで、太郎のコメント・返事は作れません（太郎の声と英語の読み上げは VOICEVOX で代わりに読みます）")
+_BILLING_MARKERS = ("prepayment credits", "credits are depleted", "HTTP 402", "402 ")
+_last_billing_notice = [0.0]
+
+
+def is_billing_error(text) -> bool:
+    """エラーの文が前払いクレジット切れかどうか"""
+    t = str(text or "")
+    return any(m in t for m in _BILLING_MARKERS)
+
+
+def billing_notice(interval_seconds: float = 600) -> bool:
+    """前払いクレジット切れを記録に出す（同じ知らせは10分に1回まで）。出したら True"""
+    import time
+    now = time.time()
+    if now - _last_billing_notice[0] < interval_seconds:
+        return False
+    _last_billing_notice[0] = now
+    logger.error(BILLING_NOTICE)
+    return True

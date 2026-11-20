@@ -468,6 +468,8 @@ JSONのみ出力。分からない項目は空のリスト・空のオブジェ�
                         f"メモ{len(data.get('viewer_notes', {}) or {})}人分"
                     )
             except Exception as e:
+                if usage_meter.is_billing_error(e):  # v4.65
+                    usage_meter.billing_notice()
                 logger.debug(f"Geminiでのプロフィール抽出失敗（正規表現にフォールバック）: {e}")
                 self._update_from_conversation_regex(conversation_history)
         else:

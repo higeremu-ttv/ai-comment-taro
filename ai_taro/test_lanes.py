@@ -1966,6 +1966,17 @@ check("太郎の声の大きさ: 太郎の声だけ70%にする", _played_v[:1] 
 check("太郎の声の大きさ: 視聴者コメントは変えない", "VV:viewer1:ふつう".encode() in _played_v)
 check("太郎の声の大きさ: VCに流す分は元の大きさから（VCの設定で別に調整）", _vc_v[:1] == ["T:小さめ".encode()])
 
+# v4.65 前払いクレジット切れ
+import usage_meter as _um2
+check("クレジット切れ: 英語のエラー文を見分ける", _um2.is_billing_error("402 Your prepayment credits are depleted.") and not _um2.is_billing_error("503 overloaded"))
+_um2._last_billing_notice[0] = 0
+check("クレジット切れ: 知らせは10分に1回まで", _um2.billing_notice() is True and _um2.billing_notice() is False)
+import gemini_tts_client as _gtc
+class _R402:
+    status_code = 402
+    def json(self): return {"error": {"message": "Your prepayment credits are depleted."}}
+check("クレジット切れ: 声のエラーも日本語で", _gtc._describe_error(_R402()) == "前払いクレジット切れ（HTTP 402）")
+
 ok = sum(1 for _, c in results if c)
 print(f"===== 結果: {ok}/{len(results)} 件成功 =====")
 sys.exit(0 if ok == len(results) else 1)

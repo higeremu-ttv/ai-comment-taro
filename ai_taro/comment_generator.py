@@ -508,6 +508,9 @@ class CommentGenerator:
 
         except Exception as e:
             error_str = str(e)
+            if usage_meter.is_billing_error(error_str):  # v4.65: 待っても直らないので待たない
+                usage_meter.billing_notice()
+                return None
             if "429" in error_str or "quota" in error_str.lower() or "rate" in error_str.lower():
                 logger.warning("Gemini APIのレート制限に達しました。10秒待機します。")
                 time.sleep(10)
@@ -534,6 +537,8 @@ class CommentGenerator:
                 return None
             return response.text.strip()
         except Exception as e:
+            if usage_meter.is_billing_error(e):  # v4.65
+                usage_meter.billing_notice()
             logger.debug(f"抽出用の生成に失敗: {e}")
             return None
 

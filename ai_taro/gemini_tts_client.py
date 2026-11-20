@@ -171,6 +171,9 @@ def _describe_error(resp) -> str:
     """エラーを短く日本語で。429 はどの上限（1分あたり／1日あたり）に当たったかを出す"""
     try:
         err = resp.json().get("error", {})
+        if resp.status_code == 402 or usage_meter.is_billing_error(err.get("message")):
+            usage_meter.billing_notice()  # v4.65
+            return "前払いクレジット切れ（HTTP 402）"
         if resp.status_code == 429:
             for d in err.get("details", []):
                 for v in d.get("violations", []):
