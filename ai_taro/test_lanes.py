@@ -1977,6 +1977,222 @@ class _R402:
     def json(self): return {"error": {"message": "Your prepayment credits are depleted."}}
 check("クレジット切れ: 声のエラーも日本語で", _gtc._describe_error(_R402()) == "前払いクレジット切れ（HTTP 402）")
 
+# ============================================================
+# v4.66 チャット翻訳係
+# ============================================================
+import translator as _tr
+
+
+class _TrCfg:
+    GEMINI_API_KEY = "dummy"
+    GEMINI_MODEL = "gemini-2.5-flash-lite"
+    BOT_NICK = "comment_taro"
+    EXCLUDED_ACCOUNTS = "moobot,fossabot"
+    REACTION_BOT_ACCOUNTS = "nightbot,streamelements"
+    TRANSLATE_JAPANESE_TO_ENGLISH = False
+    TRANSLATION_FORMAT = "[訳{language_tag}] {name}: {text}"
+    TRANSLATION_SKIP_PHRASES = "gg,lol,www,888,草"
+    TRANSLATION_MAX_QUEUE = 50
+
+
+_tr_worker = _tr.TranslatorWorker(_TrCfg(), lambda m: None)
+check("翻訳: ひらがな・カタカナ入りは日本語とみなす",
+      _tr.has_japanese_kana("今日はFortnite") and _tr.has_japanese_kana("ナイス")
+      and not _tr.has_japanese_kana("最高"))
+check("翻訳しない: コマンド・URLだけ・エモートだけ・短い決まり文句",
+      _tr_worker._skip_reason("viewer", "!hello") == "コマンド"
+      and _tr_worker._skip_reason("viewer", "https://example.com") == "URLだけ"
+      and _tr_worker._skip_reason("viewer", "Kappa Keepo", ["Kappa", "Keepo"]) == "エモートだけ"
+      and _tr_worker._skip_reason("viewer", "GG!!") == "短い決まり文句")
+check("翻訳しない: 太郎自身・既存除外・Nightbotなど",
+      all(_tr_worker._skip_reason(name, "hello") == "除外アカウント"
+          for name in ("comment_taro", "Moobot", "Nightbot", "StreamElements")))
+
+_tr_api_calls = []
+_tr_worker._call_gemini = lambda text: _tr_api_calls.append(text) or ("英語", "めっちゃ惜しかった！", False)
+_english_message = _tr_worker._process("viewer", "Viewer Name", "that was so close!")
+check("翻訳: 英語は言語名なし・Twitch表示名つきで投稿する",
+      _english_message == "[訳] Viewer Name: めっちゃ惜しかった！" and len(_tr_api_calls) == 1)
+_tr_worker._call_gemini = lambda text: ("スペイン語", "なんてプレイだ！", False)
+check("翻訳: 英語以外は元の言語名を付ける",
+      _tr_worker._process("viewer", "Jugador", "que jugada!") == "[訳・スペイン語] Jugador: なんてプレイだ！")
+check("翻訳: 前置きと改行を訳文から取り除く",
+      _tr.clean_translation("Translation: いい\nプレイ") == "いい プレイ")
+
+_ja_skipped = _tr.TranslatorWorker(_TrCfg(), lambda m: None)
+check("翻訳: 日本語英訳オフなら、かな入りはGeminiを呼ばず待ち列にも入れない",
+      _ja_skipped.enqueue_comment("viewer", "視聴者", "こんにちは") is False
+      and _ja_skipped._queue.qsize() == 0)
+check("翻訳: 漢字だけは中国語の可能性があるため言語判別へ回す",
+      _ja_skipped.enqueue_comment("viewer", "視聴者", "最高") is True
+      and _ja_skipped._queue.qsize() == 1)
+
+
+class _TrJaCfg(_TrCfg):
+    TRANSLATE_JAPANESE_TO_ENGLISH = True
+
+
+_tr_ja = _tr.TranslatorWorker(_TrJaCfg(), lambda m: None)
+_tr_ja._call_gemini = lambda text: ("日本語", "That was amazing!", False)
+check("翻訳: 日本語英訳オンなら日本語を英語にして言語名も付ける",
+      _tr_ja._skip_reason("viewer", "すごかった") == ""
+      and _tr_ja._process("viewer", "視聴者", "すごかった") == "[訳・日本語] 視聴者: That was amazing!")
+
+_tr_same = _tr.TranslatorWorker(_TrCfg(), lambda m: None)
+_tr_same._call_gemini = lambda text: ("英語", "Fortnite!", False)
+check("翻訳しない: 訳が元とほぼ同じなら投稿しない",
+      _tr_same._process("viewer", "Viewer", "fortnite") is None)
+_tr_same._call_gemini = lambda text: None
+check("翻訳: Gemini失敗時はエラー文をチャットへ出さない",
+      _tr_same._process("viewer", "Viewer", "please translate this") is None)
+
+_queued_calls = []
+_tr_queued = _tr.TranslatorWorker(_TrCfg(), lambda m: None)
+_tr_queued._call_gemini = lambda text: _queued_calls.append(text)
+check("翻訳: 受信時はGeminiを呼ばず、待ち列へ入れてすぐ戻る",
+      _tr_queued.enqueue_comment("viewer", "Viewer", "translate me") is True
+      and _queued_calls == [] and _tr_queued._queue.qsize() == 1)
+
+_thread_sent = []
+_thread_results = iter([None, ("英語", "二件目は成功", False)])
+_tr_thread = _tr.TranslatorWorker(_TrCfg(), _thread_sent.append)
+_tr_thread._call_gemini = lambda text: next(_thread_results)
+_tr_thread.start()
+_tr_thread.enqueue_comment("a", "A", "first message")
+_tr_thread.enqueue_comment("b", "B", "second message")
+for _ in range(50):
+    if _thread_sent:
+        break
+    time.sleep(0.02)
+_tr_thread.stop()
+check("翻訳: 1件失敗しても係は止まらず次のコメントを訳す",
+      _thread_sent == ["[訳] B: 二件目は成功"])
+
+
+class _TrUsage:
+    prompt_token_count = 20
+    candidates_token_count = 5
+    thoughts_token_count = 0
+
+
+class _TrResponse:
+    usage_metadata = _TrUsage()
+    text = '前置き\n```json\n{"language":"韓国語","translation":"ナイス！","skip":false}\n```'
+
+
+class _TrModel:
+    model_name = "gemini-2.5-flash-lite"
+    def __init__(self): self.prompts = []
+    def generate_content(self, prompt):
+        self.prompts.append(prompt)
+        return _TrResponse()
+
+
+_um.reset()
+_tr_one = _tr.TranslatorWorker(_TrCfg(), lambda m: None)
+_tr_one._model = _TrModel()
+_one_result = _tr_one._call_gemini("대박 플레이")
+check("翻訳: 言語判別と翻訳をGeminiへの1回の呼び出しで行う",
+      _one_result == ("韓国語", "ナイス！", False) and len(_tr_one._model.prompts) == 1)
+check("翻訳: Geminiの使用量を既存の[費用]へ足す",
+      _um.snapshot()["gemini-2.5-flash-lite"] == {"calls": 1, "in": 20, "out": 5})
+_um.reset()
+
+# Twitch受信・送信との配線。翻訳の投稿は会話・読み上げ・再翻訳へ戻さない
+class _TwTrCfg:
+    BOT_NICK = "comment_taro"
+    EXCLUDED_ACCOUNTS = "moobot,fossabot"
+    REACTION_BOT_ACCOUNTS = "nightbot,streamelements"
+    VIEWER_COMMENT_REACTION_ENABLED = True
+    VIEWER_COMMANDS_ENABLED = True
+    VIEWER_COMMAND_PREFIX = "!太郎"
+    COMMAND_HELLO_ENABLED = True
+    COMMAND_STATUS_ENABLED = True
+    GIMMICK_ENABLED = False
+    CHAT_ACTIVITY_WINDOW_SECONDS = 60
+    CHAT_ACTIVITY_MUTE_ENABLED = True
+    CHAT_ACTIVITY_THRESHOLD = 3
+
+
+class _TwReadWorker:
+    def __init__(self): self.originals, self.taro = [], []
+    def enqueue_comment(self, username, content, emotes=None): self.originals.append((username, content, emotes))
+    def enqueue_taro(self, message): self.taro.append(message)
+
+
+class _TwTranslateWorker:
+    def __init__(self): self.items = []
+    def enqueue_comment(self, username, display_name, content, emotes=None):
+        self.items.append((username, display_name, content, emotes))
+
+
+class _TwAuthor:
+    def __init__(self, name, display_name): self.name, self.display_name = name, display_name
+
+
+class _TwMessage:
+    def __init__(self, name, display_name, content, tags=None):
+        self.author = _TwAuthor(name, display_name)
+        self.content = content
+        self.tags = tags or {}
+
+
+_tw_tr = _tm_mod.TwitchModule(_TwTrCfg())
+_tw_read, _tw_translate, _tw_reactions = _TwReadWorker(), _TwTranslateWorker(), []
+_tw_tr.set_read_aloud_worker(_tw_read)
+_tw_tr.set_translator_worker(_tw_translate)
+_tw_tr.set_viewer_comment_callback(lambda *a, **k: _tw_reactions.append((a, k)))
+_received = _tw_tr.handle_incoming_message(_TwMessage("viewer", "Viewer Name", "that was close"))
+check("翻訳配線: 原文だけを読み上げ、同じ原文を翻訳係にも1回渡す",
+      _received and len(_tw_read.originals) == 1 and len(_tw_translate.items) == 1
+      and len(_tw_reactions) == 1)
+_before = (len(_tw_read.originals), len(_tw_read.taro), len(_tw_translate.items), len(_tw_reactions))
+_self_received = _tw_tr.handle_incoming_message(
+    _TwMessage("comment_taro", "コメント太郎", "[訳] Viewer Name: 惜しかった"))
+check("翻訳配線: 太郎自身の訳は読み上げ・再翻訳・会話反応のすべてから外す",
+      not _self_received and _before == (
+          len(_tw_read.originals), len(_tw_read.taro), len(_tw_translate.items), len(_tw_reactions)))
+
+_tw_tr.send_comment("太郎の通常コメント")
+_tw_tr.send_comment_priority("太郎の優先コメント")
+_tw_tr.send_translation("[訳] Viewer: 訳文")
+_outgoing = [_tw_tr._next_outgoing_message() for _ in range(3)]
+check("翻訳送信: 訳を太郎の優先・通常コメントより先に送る",
+      [kind for _, kind in _outgoing] == ["translation", "priority", "normal"])
+check("翻訳送信: 訳は優先順でも2秒間隔の対象",
+      _tw_tr._uses_send_interval("translation") and not _tw_tr._uses_send_interval("priority"))
+_tw_tr._message_sent("[訳] Viewer: 訳文", "translation")
+_tw_tr._message_sent("太郎のコメント", "normal")
+check("翻訳送信: 訳は一切読み上げず、太郎の通常コメントは従来どおり読む",
+      _tw_read.taro == ["太郎のコメント"])
+
+_mode_cfg = _types.SimpleNamespace(
+    TARO_AI_ENABLED=True, READ_ALOUD_ENABLED=False, TRANSLATION_ENABLED=True)
+for _mode_name in ("hybrid", "read_only", "taro_only"):
+    _gui.BotGUI._apply_run_mode(_mode_cfg, _mode_name)
+check("翻訳: どの起動ボタンでも翻訳スイッチは変わらない",
+      _mode_cfg.TRANSLATION_ENABLED is True)
+
+
+class _TwStartTranslation:
+    def __init__(self): self.worker = None
+    def send_translation(self, message): pass
+    def set_translator_worker(self, worker): self.worker = worker
+
+
+_start_cfg = _types.SimpleNamespace(
+    TRANSLATION_ENABLED=True, TRANSLATE_JAPANESE_TO_ENGLISH=False,
+    GEMINI_MODEL="gemini-2.5-flash-lite", GEMINI_API_KEY="dummy",
+    BOT_NICK="comment_taro", EXCLUDED_ACCOUNTS="", REACTION_BOT_ACCOUNTS="")
+_start_self = _types.SimpleNamespace(bot_instance={})
+_start_twitch = _TwStartTranslation()
+_started_translator = _gui.BotGUI._start_translator(
+    _start_self, _start_cfg, _start_twitch, _logging.getLogger("test_translation_start"))
+check("翻訳: 読み上げ係や太郎AIが無くても翻訳係だけ起動できる",
+      _started_translator is not None and _start_twitch.worker is _started_translator
+      and _start_self.bot_instance.get("translator") is _started_translator)
+_started_translator.stop()
+
 ok = sum(1 for _, c in results if c)
 print(f"===== 結果: {ok}/{len(results)} 件成功 =====")
 sys.exit(0 if ok == len(results) else 1)

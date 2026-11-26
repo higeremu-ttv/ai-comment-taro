@@ -29,6 +29,7 @@ class TwitchModule:
         self.config = config
         self._message_queue = queue.Queue()
         self._priority_queue = queue.Queue()  # 謎かけ等の優先送信キュー
+        self._translation_queue = queue.Queue()  # v4.66: 翻訳は太郎のコメントより先に送る
         self._last_send_time = 0.0
         self._is_connected = False
         self._loop = None
@@ -58,6 +59,10 @@ class TwitchModule:
         """v4.57: 読み上げ係（read_aloud.ReadAloudWorker）を設定する。Noneなら読み上げない"""
         self._read_aloud_worker = worker
 
+    def set_translator_worker(self, worker):
+        """v4.66: 翻訳係（translator.TranslatorWorker）を設定する。"""
+        self._translator_worker = worker
+
     def read_aloud(self, username: str, content: str, emote_names=None):
         """v4.57: 読み上げ係にコメントを渡す（すぐ戻る。合成・再生は読み上げ係のスレッド）"""
         worker = getattr(self, '_read_aloud_worker', None)
@@ -69,6 +74,12 @@ class TwitchModule:
         worker = getattr(self, '_read_aloud_worker', None)
         if worker is not None and message:
             worker.enqueue_taro(message)
+
+    def translate_comment(self, username: str, display_name: str, content: str, emote_names=None):
+        """v4.66: 翻訳係へ原文を渡す。Gemini処理は専用スレッドなので、ここはすぐ戻る。"""
+        worker = getattr(self, '_translator_worker', None)
+        if worker is not None and content:
+            worker.enqueue_comment(username, display_name, content, emote_names)
 
     @staticmethod
     def extract_emote_names(content: str, tags) -> list:
@@ -286,6 +297,94 @@ class TwitchModule:
         self._priority_queue.put(message)
         logger.debug(f"優先コメントをキューに追加: {message}")
 
+    def send_translation(self, message: str):
+        """v4.66: 翻訳を専用の優先列へ入れる。送信時の2秒間隔は省略しない。"""
+        if not message or not message.strip():
+            return
+        message = message.strip()[:500]
+        self._translation_queue.put(message)
+        logger.debug(f"翻訳をキューに追加: {message}")
+
+    def _next_outgoing_message(self):
+        """翻訳→太郎の優先投稿→通常投稿の順に、次の1件を返す。"""
+        for outgoing_queue, kind in (
+                (self._translation_queue, "translation"),
+                (self._priority_queue, "priority"),
+                (self._message_queue, "normal")):
+            try:
+                return outgoing_queue.get_nowait(), kind
+            except queue.Empty:
+                pass
+        return None, ""
+
+    @staticmethod
+    def _uses_send_interval(kind: str) -> bool:
+        """翻訳は優先して選ぶが、Twitchの連投防止間隔は必ず守る。"""
+        return kind != "priority"
+
+    def _message_sent(self, message: str, kind: str):
+        """送信後の読み上げ。翻訳は一切読まず、太郎の通常投稿だけを読む。"""
+        if kind != "translation":
+            self.read_aloud_taro(message)
+
+    def handle_incoming_message(self, message) -> bool:
+        """視聴者コメントを各係へ渡す。自分の投稿は最初に除外し、無限ループを防ぐ。"""
+        try:
+            if message.author is None:
+                return False
+            username = message.author.name
+            content = message.content.strip() if message.content else ''
+            try:
+                display_name = message.author.display_name or ''
+            except Exception:
+                display_name = ''
+
+            # 翻訳を含む太郎自身の投稿は、読み上げ・翻訳・会話・記録のすべてから除外する。
+            if username.lower() == getattr(self.config, 'BOT_NICK', '').lower():
+                return False
+
+            gimmick_word = self.check_gimmick(username, content)
+            if gimmick_word:
+                self.schedule_gimmick(gimmick_word)
+
+            emote_names = self.extract_emote_names(content, getattr(message, 'tags', None))
+            # 読み上げるのは受信した原文だけ。翻訳投稿は送信側で読み上げから外す。
+            self.read_aloud(username, content, emote_names)
+            self.translate_comment(username, display_name, content, emote_names)
+            self.record_chat_message(username)
+            logger.debug(f"他の視聴者コメント受信: {username}: {content}")
+
+            if self._viewer_comment_callback:
+                username_lower = username.lower()
+                if username_lower in self._reaction_bot_accounts:
+                    logger.info(f"[ボット通知] {username}: {content}")
+                    self._viewer_comment_callback(
+                        content, username, is_bot=True, display_name=display_name)
+                elif username_lower not in self._excluded_accounts and content and len(content) >= 4:
+                    if getattr(self.config, 'VIEWER_COMMENT_REACTION_ENABLED', True):
+                        self._viewer_comment_callback(
+                            content, username, is_bot=False, display_name=display_name)
+
+            if self._viewer_command_callback and getattr(self.config, 'VIEWER_COMMANDS_ENABLED', True):
+                ai_name = getattr(self.config, 'AI_NAME', '太郎')
+                cmd_prefix = getattr(self.config, 'VIEWER_COMMAND_PREFIX', f'!{ai_name}')
+
+                if content.lower() == '!hello' and getattr(self.config, 'COMMAND_HELLO_ENABLED', True):
+                    logger.info(f"[!hello] {username}からの挨拶コマンド")
+                    self._viewer_command_callback(f"hello:{username}", username)
+                elif content.lower() == '!status' and getattr(self.config, 'COMMAND_STATUS_ENABLED', True):
+                    logger.info(f"[!status] {username}からのステータスコマンド")
+                    self._viewer_command_callback("status:", username)
+                elif content.startswith(cmd_prefix):
+                    question = content[len(cmd_prefix):].strip()
+                    if question:
+                        logger.info(f"[{cmd_prefix}] {username}からの質問: {question}")
+                        self._viewer_command_callback(f"ask:{question}", username)
+            return True
+        except Exception as e:
+            logger.debug(f"event_messageエラー: {e}")
+            return False
+
     def _create_bot(self):
         """twitchioのBotインスタンスを作成する"""
         try:
@@ -293,8 +392,6 @@ class TwitchModule:
             from twitchio.ext import commands
 
             config = self.config
-            message_queue = self._message_queue
-            priority_queue = self._priority_queue
 
             class TwitchBot(commands.Bot):
                 def __init__(self):
@@ -319,73 +416,8 @@ class TwitchModule:
 
                 async def event_message(self, message):
                     """他の視聴者のコメントを受信したときの処理"""
-                    try:
-                        if message.author is None:
-                            return
-                        username = message.author.name
-                        content = message.content.strip() if message.content else ''
-                        # v4.50: Twitch表示名（例: 桃煌ぺてぃる）も取得する
-                        try:
-                            display_name = message.author.display_name or ''
-                        except Exception:
-                            display_name = ''
-                        # 自分自身のコメントは無視
-                        if username.lower() == config.BOT_NICK.lower():
-                            return
-                        # v4.53: ギミック参加（除外フィルタの手前で単語だけ拾う）
-                        gimmick_word = twitch_module_ref.check_gimmick(username, content)
-                        if gimmick_word:
-                            twitch_module_ref.schedule_gimmick(gimmick_word)
-                        # v4.57: 読み上げ（除外リストの判定は読み上げ係の中で行う）
-                        twitch_module_ref.read_aloud(
-                            username, content,
-                            twitch_module_ref.extract_emote_names(content, getattr(message, 'tags', None)))
-                        # コメントを記録（除外アカウントは内部でフィルタ）
-                        twitch_module_ref.record_chat_message(username)
+                    if twitch_module_ref.handle_incoming_message(message):
                         self._recv_comments += 1
-                        logger.debug(f"他の視聴者コメント受信: {username}: {content}")
-
-                        # ボット通知への反応（nightbot等のお知らせ系）
-                        if twitch_module_ref._viewer_comment_callback:
-                            username_lower = username.lower()
-                            reaction_bots = twitch_module_ref._reaction_bot_accounts
-                            excluded = twitch_module_ref._excluded_accounts
-
-                            if username_lower in reaction_bots:
-                                # 反応ボットのお知らせに反応
-                                logger.info(f"[ボット通知] {username}: {content}")
-                                twitch_module_ref._viewer_comment_callback(
-                                    content, username, is_bot=True, display_name=display_name)
-                            elif username_lower not in excluded and content and len(content) >= 4:
-                                # 通常視聴者コメントへの反応
-                                if getattr(config, 'VIEWER_COMMENT_REACTION_ENABLED', True):
-                                    twitch_module_ref._viewer_comment_callback(
-                                        content, username, is_bot=False, display_name=display_name)
-
-                        # 視聴者コマンドの処理
-                        if twitch_module_ref._viewer_command_callback and getattr(config, 'VIEWER_COMMANDS_ENABLED', True):
-                            ai_name = getattr(config, 'AI_NAME', '太郎')
-                            cmd_prefix = getattr(config, 'VIEWER_COMMAND_PREFIX', f'!{ai_name}')
-
-                            if content.lower() == '!hello' and getattr(config, 'COMMAND_HELLO_ENABLED', True):
-                                logger.info(f"[!hello] {username}からの挨拶コマンド")
-                                twitch_module_ref._viewer_command_callback(
-                                    f"hello:{username}", username
-                                )
-                            elif content.lower() == '!status' and getattr(config, 'COMMAND_STATUS_ENABLED', True):
-                                logger.info(f"[!status] {username}からのステータスコマンド")
-                                twitch_module_ref._viewer_command_callback(
-                                    f"status:", username
-                                )
-                            elif content.startswith(cmd_prefix):
-                                question = content[len(cmd_prefix):].strip()
-                                if question:
-                                    logger.info(f"[{cmd_prefix}] {username}からの質問: {question}")
-                                    twitch_module_ref._viewer_command_callback(
-                                        f"ask:{question}", username
-                                    )
-                    except Exception as e:
-                        logger.debug(f"event_messageエラー: {e}")
 
                 async def event_raw_data(self, data):
                     self._last_recv = time.time()
@@ -457,7 +489,7 @@ class TwitchModule:
                     lane_manager側が持つため、ここは連投防止の最低間隔のみ。
                     送信失敗時はメッセージを手元に保持して再送を試みる。
                     """
-                    pending = None       # 送信失敗時の再送用 (message, is_priority)
+                    pending = None       # 送信失敗時の再送用 (message, kind)
                     fail_count = 0       # 連続失敗回数
                     while not self._stopped:
                         try:
@@ -465,39 +497,27 @@ class TwitchModule:
                             # v4.53: 投稿時刻が来たギミック単語を通常キューへ流す
                             gimmick = twitch_module_ref.pop_due_gimmick()
                             if gimmick:
-                                message_queue.put(gimmick)
+                                twitch_module_ref._message_queue.put(gimmick)
 
                             if pending is not None:
-                                message, is_priority = pending
+                                message, kind = pending
                             else:
-                                # 優先キューを先にチェック（呼びかけ・謎かけ等）
-                                message = None
-                                is_priority = False
-                                try:
-                                    message = priority_queue.get_nowait()
-                                    is_priority = True
-                                except queue.Empty:
-                                    pass
-
-                                # 優先キューが空なら通常キューをチェック
+                                message, kind = twitch_module_ref._next_outgoing_message()
                                 if message is None:
-                                    try:
-                                        message = message_queue.get_nowait()
-                                    except queue.Empty:
-                                        await asyncio.sleep(1)
-                                        continue
+                                    await asyncio.sleep(1)
+                                    continue
 
                             # チャンネルが取得できていない場合は待機（メッセージは保持）
                             if self._channel is None:
                                 self._channel = self.get_channel(config.CHANNEL_NAME)
                                 if self._channel is None:
                                     logger.warning("チャンネルが見つかりません。再試行します...")
-                                    pending = (message, is_priority)
+                                    pending = (message, kind)
                                     await asyncio.sleep(5)
                                     continue
 
-                            # 連投防止: 前回送信から最低間隔だけ空ける（優先キューはスキップ）
-                            if not is_priority:
+                            # 翻訳は太郎より先に選ぶが、通常投稿と同じく2秒間隔を守る。
+                            if twitch_module_ref._uses_send_interval(kind):
                                 min_interval = getattr(config, 'SEND_MIN_INTERVAL_SECONDS', 2)
                                 elapsed = time.time() - self._last_send_time_ref[0]
                                 if elapsed < min_interval:
@@ -517,7 +537,7 @@ class TwitchModule:
                                         f"→ {wait}秒後に再送します。Twitch接続が切れている可能性があります"
                                     )
                                     logger.warning(f"[Twitch状態] 送信失敗時: {self.connection_report()}")
-                                    pending = (message, is_priority)
+                                    pending = (message, kind)
                                     self._channel = None  # 次回チャンネルを取り直す
                                     # v4.59: 「closing transport」は接続が半分切れたまま twitchio が気づかない状態
                                     # （2026-10-02 配信で13分間すべて失敗）。待つだけでは直らないので、こちらからつなぎ直す
@@ -535,9 +555,7 @@ class TwitchModule:
                             fail_count = 0
                             self._last_send_time_ref[0] = time.time()
                             logger.info(f"コメント送信: {message}")
-                            # v4.57: 太郎の投稿も読み上げる（今のTTAも読んでいるため同じ動きにする。
-                            # Twitchは自分の投稿を受信側に返さないので、送信成功時にここで渡す）
-                            twitch_module_ref.read_aloud_taro(message)
+                            twitch_module_ref._message_sent(message, kind)
 
                             # 送信後の短い待機（連続送信防止）
                             await asyncio.sleep(1)

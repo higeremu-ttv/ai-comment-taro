@@ -130,7 +130,7 @@ class QueueHandler(logging.Handler):
 class BotGUI:
     def __init__(self, root):
         self.root = root
-        self.root.title("AIコメント太郎 v4.65")
+        self.root.title("AIコメント太郎 v4.66")
         self.root.geometry("820x660")
         self.root.resizable(True, True)
         self.root.configure(bg="#1a1a2e")
@@ -225,7 +225,7 @@ class BotGUI:
         header = tk.Frame(self.root, bg=self.colors["bg"], pady=10)
         header.pack(fill="x", padx=16)
 
-        tk.Label(header, text="🎮  AIコメント太郎  v4.65",
+        tk.Label(header, text="🎮  AIコメント太郎  v4.66",
                  bg=self.colors["bg"], fg=self.colors["text"],
                  font=("Yu Gothic UI", 16, "bold")).pack(side="left")
 
@@ -502,6 +502,10 @@ class BotGUI:
         self.var_viewer_command_prefix = tk.StringVar()
         self.var_command_hello_enabled = tk.BooleanVar()
         self.var_command_status_enabled = tk.BooleanVar()
+        self.var_translation_enabled = tk.BooleanVar()        # v4.66
+        self.var_translate_japanese = tk.BooleanVar()         # v4.66
+        self.var_translation_format = tk.StringVar()          # v4.66
+        self.var_translation_skip_phrases = tk.StringVar()    # v4.66
 
         # Twitch設定
         sec1 = make_section("Twitch 接続設定")
@@ -699,6 +703,34 @@ class BotGUI:
         make_field(sec4, "音声トリガーのギミック", self.var_speech_gimmicks)
         make_note(sec4, "配信者の発言に反応して単語を投稿。書式: 聞いた語=投稿する語。例: ビクロイ=gg")
 
+        # チャット翻訳（v4.66）。読み上げ・太郎AIの起動状態には連動しない
+        sec_translation = make_section("チャット翻訳", color="#54a0ff")
+        translation_row = tk.Frame(sec_translation, bg=self.colors["panel"])
+        translation_row.pack(fill="x", padx=12, pady=3)
+        tk.Checkbutton(
+            translation_row, text="翻訳（英語など→日本語）",
+            variable=self.var_translation_enabled,
+            bg=self.colors["panel"], fg=self.colors["text"],
+            selectcolor=self.colors["log_bg"],
+            activebackground=self.colors["panel"],
+            font=("Yu Gothic UI", 10)
+        ).pack(side="left")
+        japanese_row = tk.Frame(sec_translation, bg=self.colors["panel"])
+        japanese_row.pack(fill="x", padx=12, pady=3)
+        tk.Checkbutton(
+            japanese_row, text="日本語も英訳する",
+            variable=self.var_translate_japanese,
+            bg=self.colors["panel"], fg=self.colors["text"],
+            selectcolor=self.colors["log_bg"],
+            activebackground=self.colors["panel"],
+            font=("Yu Gothic UI", 10)
+        ).pack(side="left")
+        make_note(sec_translation, "どの起動ボタンでも、翻訳がオンなら動きます。訳は太郎のアカウントで投稿し、読み上げません")
+        make_field(sec_translation, "訳の投稿書式", self.var_translation_format)
+        make_note(sec_translation, "使える印: {name}=表示名、{text}=訳文、{language}=元の言語、{language_tag}=英語は空・その他は「・スペイン語」など")
+        make_field(sec_translation, "翻訳しない短い言葉", self.var_translation_skip_phrases)
+        make_note(sec_translation, "カンマ区切り。例: gg,lol,www,888,草")
+
         # 視聴者コマンド設定
         sec_cmd = make_section("視聴者コマンド設定", color="#ffd93d")
         chk_cmd_row = tk.Frame(sec_cmd, bg=self.colors["panel"])
@@ -808,6 +840,12 @@ class BotGUI:
             self.var_viewer_command_prefix.set(getattr(cfg, "VIEWER_COMMAND_PREFIX", "!太郎"))
             self.var_command_hello_enabled.set(getattr(cfg, "COMMAND_HELLO_ENABLED", True))
             self.var_command_status_enabled.set(getattr(cfg, "COMMAND_STATUS_ENABLED", True))
+            self.var_translation_enabled.set(getattr(cfg, "TRANSLATION_ENABLED", False))
+            self.var_translate_japanese.set(getattr(cfg, "TRANSLATE_JAPANESE_TO_ENGLISH", False))
+            self.var_translation_format.set(getattr(
+                cfg, "TRANSLATION_FORMAT", "[訳{language_tag}] {name}: {text}"))
+            self.var_translation_skip_phrases.set(getattr(
+                cfg, "TRANSLATION_SKIP_PHRASES", "gg,lol,www,888,草"))
         except Exception as e:
             self._append_log(f"設定の読み込みに失敗しました: {e}", "ERROR")
 
@@ -911,6 +949,16 @@ class BotGUI:
                                     str(self.var_command_hello_enabled.get()), is_string=False)
             content = replace_value(content, "COMMAND_STATUS_ENABLED",
                                     str(self.var_command_status_enabled.get()), is_string=False)
+            content = replace_value(content, "TRANSLATION_ENABLED",
+                                    str(self.var_translation_enabled.get()), is_string=False)
+            content = replace_value(content, "TRANSLATE_JAPANESE_TO_ENGLISH",
+                                    str(self.var_translate_japanese.get()), is_string=False)
+            content = replace_value(
+                content, "TRANSLATION_FORMAT",
+                self.var_translation_format.get().replace('"', '').replace("'", ""))
+            content = replace_value(
+                content, "TRANSLATION_SKIP_PHRASES",
+                self.var_translation_skip_phrases.get().replace('"', '').replace("'", ""))
 
             with open(config_path, "w", encoding="utf-8") as f:
                 f.write(content)
@@ -999,7 +1047,7 @@ class BotGUI:
             # モジュールを再読み込みして最新の設定を反映
             for mod_name in ["config", "audio_module",
                              "comment_generator", "twitch_module",
-                             "lane_manager", "profile_manager", "llm_client"]:
+                             "lane_manager", "profile_manager", "llm_client", "translator"]:
                 if mod_name in sys.modules:
                     del sys.modules[mod_name]
 
@@ -1042,7 +1090,7 @@ class BotGUI:
             logger.info("=" * 50)
             # 起動のしかたを記録に残す（以前は常に「VCモード」と出ていて、VCを使った日と区別できなかった）
             _mode_name = "太郎＋読み上げ" if getattr(config, 'READ_ALOUD_ENABLED', False) else "太郎だけ"
-            logger.info(f"AIコメント太郎 v4.65 を「{_mode_name}」で起動します")
+            logger.info(f"AIコメント太郎 v4.66 を「{_mode_name}」で起動します")
             usage_meter.reset()  # v4.62: 料金の概算はこの起動から数える
             logger.info(f"チャンネル: #{config.CHANNEL_NAME}")
             _engine = getattr(config, 'SPEECH_ENGINE', 'whisper')
@@ -1113,6 +1161,9 @@ class BotGUI:
                     logger.warning(f"読み上げを開始できませんでした: {e}")
             else:
                 logger.info("読み上げ: オフ（TwitchTalkApp・棒読みちゃんを使う場合はこのまま）")
+
+            # v4.66: 翻訳は読み上げ・太郎AIの起動状態とは別スイッチ
+            self._start_translator(config, twitch, logger)
 
             logger.info("Twitch接続を開始します...")
             twitch.start()
@@ -1459,12 +1510,31 @@ class BotGUI:
             config.TARO_AI_ENABLED = True
             config.READ_ALOUD_ENABLED = True
 
+    def _start_translator(self, config, twitch, logger):
+        """v4.66: 起動モードとは無関係に、設定がオンならチャット翻訳係を動かす。"""
+        if not getattr(config, 'TRANSLATION_ENABLED', False):
+            logger.info("チャット翻訳: オフ")
+            return None
+        try:
+            from translator import TranslatorWorker
+            translator = TranslatorWorker(config, send_func=twitch.send_translation)
+            translator.start()
+            twitch.set_translator_worker(translator)
+            self.bot_instance["translator"] = translator
+            reverse = " / 日本語→英語もオン" if getattr(
+                config, 'TRANSLATE_JAPANESE_TO_ENGLISH', False) else ""
+            logger.info(f"チャット翻訳: 外国語→日本語 オン{reverse}（訳は読み上げません）")
+            return translator
+        except Exception as e:
+            logger.warning(f"チャット翻訳を開始できませんでした: {e}")
+            return None
+
     def _run_read_only(self, config, TwitchModule, logger):
         """v4.57: 読み上げだけ動かす（太郎のAIコメント・マイクの聞き取り・俳句・ギミックは動かさない）。
-        Twitchの受信と読み上げ係だけを起動する。太郎はチャットに一切投稿しない。
+        Twitchの受信と読み上げ係を起動する。v4.66から翻訳がオンなら訳だけは投稿する。
         _run_bot の try の中から呼ばれるので、終了時の後片付け（_cleanup_bot）はそちらで行われる"""
         logger.info("=" * 50)
-        logger.info("AIコメント太郎 v4.65 を「読み上げだけ」で起動します")
+        logger.info("AIコメント太郎 v4.66 を「読み上げだけ」で起動します")
         usage_meter.reset()  # v4.62: 料金の概算はこの起動から数える
         logger.info("（AIのコメント・マイクの聞き取り・俳句/謎かけ・ギミック参加は動かしません）")
         logger.info(f"チャンネル: #{config.CHANNEL_NAME}")
@@ -1481,10 +1551,11 @@ class BotGUI:
         twitch.set_read_aloud_worker(read_aloud)
         self.bot_instance["read_aloud"] = read_aloud
         logger.info("読み上げ: オン（日本語=VOICEVOX / 英語=Gemini TTS）")
+        BotGUI._start_translator(self, config, twitch, logger)
 
         logger.info("Twitch接続を開始します...")
         twitch.start()
-        logger.info("読み上げだけで稼働中です。停止ボタンで停止します。")
+        logger.info("読み上げで稼働中です。翻訳は設定のオン／オフに従います。停止ボタンで停止します。")
         while self.bot_running:
             time.sleep(1)
 
@@ -1519,6 +1590,12 @@ class BotGUI:
             try:
                 if self.bot_instance.get("audio"):  # v4.57: 読み上げだけのときは無い
                     self.bot_instance["audio"].stop()
+            except Exception:
+                pass
+            # v4.66: Gemini待ちの途中でも、停止後に訳を送らないようTwitchより先に止める
+            try:
+                if self.bot_instance.get("translator"):
+                    self.bot_instance["translator"].stop()
             except Exception:
                 pass
             try:
