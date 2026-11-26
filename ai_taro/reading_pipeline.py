@@ -3,8 +3,8 @@
 
 これまでの部品（読み上げ辞書・除外リスト・VOICEVOX・Gemini TTS）を1本につなぐ。
 視聴者コメント1件を受け取り、読むべきかどうかを判定し、辞書を通し、
-言語を判定し、日本語ならVOICEVOX、英語ならGemini TTS（失敗時はVOICEVOXへ
-フォールバック＝✅2026-09-28おじさん決定）で音声化する。
+言語を判定し、日本語ならVOICEVOX、外国語ならGemini TTSで音声化する。
+英語は従来どおりVOICEVOXで代読できるが、中国語は合成に失敗したら読み飛ばす。
 
 【まだやっていないこと（配信後の統合作業）】
 - gui_app.pyへの配線（Twitchのコメント受信→ここを呼ぶ→実際に再生）
@@ -14,6 +14,7 @@
 
 import logging
 import re
+import unicodedata
 
 import reading_dictionary
 import reading_exclusions
@@ -22,15 +23,23 @@ import gemini_tts_client
 
 logger = logging.getLogger(__name__)
 
-# 🟡 言語判定は文字種で機械的に（§2）。かな・漢字を含まない＝英語扱い、混在は日本語扱い。
-_JAPANESE_CHAR_RE = re.compile(
-    r"[぀-ゟ゠-ヿ一-鿿]"  # ひらがな・カタカナ・漢字
+_KANA_RE = re.compile(r"[ぁ-ゖァ-ヺ]")
+_HAN_RE = re.compile(r"[㐀-䶿一-鿿]")
+# 日本語に出にくい字・言い回しだけを手掛かりにする。共通する漢字だけなら従来の日本語扱い。
+_CHINESE_CUE_RE = re.compile(
+    r"[你们吗嗎这這麼么没对给说让过枪厉输谢请欢歡还]"
+    r"|我們|謝謝|那一槍|好厲害|太[^，。！？!?]{1,8}了"
 )
 
 
 def detect_language(text: str) -> str:
-    """"ja" か "en" を返す。かな・漢字が1文字でも含まれれば日本語扱い。"""
-    if _JAPANESE_CHAR_RE.search(text or ""):
+    """かなを優先し、中国語に特徴的な字や表現があれば中国語として読む。"""
+    normalized = unicodedata.normalize("NFKC", text or "")
+    if _KANA_RE.search(normalized):
+        return "ja"
+    if _CHINESE_CUE_RE.search(normalized):
+        return "zh"
+    if _HAN_RE.search(normalized):
         return "ja"
     return "en"
 
@@ -81,9 +90,15 @@ def read_comment(username: str, text: str, gemini_api_key: str,
     if not reading_text or not reading_text.strip():
         return None
 
-    lang = detect_language(reading_text)
+    # 辞書でかなを加える前の原文で中国語を判定する。
+    if detect_language(text) == "zh":
+        audio = gemini_synthesize(text, api_key=gemini_api_key,
+                                  style="Read the original text aloud in Mandarin Chinese.")
+        if audio is None:
+            logger.warning("Gemini TTSで中国語を読み上げられなかったため、今回は読み飛ばします")
+        return audio
 
-    if lang == "ja":
+    if detect_language(reading_text) == "ja":
         return voicevox_synthesize(truncate_japanese(reading_text, max_chars_ja))
 
     # 英語: Gemini TTSが基本。落ちたらVOICEVOXへフォールバック（✅決定事項）

@@ -1064,6 +1064,33 @@ check("英語コメントはGemini TTSで読む",
                        voicevox_synthesize=_fake_vv_ok, gemini_synthesize=_fake_gemini_ok)
       == b"GEMINI:hello world")
 
+_zh_line = "最后那一枪太准了！"
+_zh_speech_calls = []
+
+
+def _record_zh_speech(text, **kwargs):
+    _zh_speech_calls.append((text, kwargs))
+    return b"CHINESE AUDIO"
+
+
+check("読み上げ: 中国語の簡体字・繁体字を見分ける",
+      rp.detect_language(_zh_line) == "zh"
+      and rp.detect_language("最後那一槍太準了！") == "zh")
+check("読み上げ: 漢字だけの日本語やかな入りの発言は日本語のまま",
+      all(rp.detect_language(line) == "ja" for line in ("最後の逆転", "最高", "ﾅｲｽ", "你の字だね")))
+check("読み上げ: 中国語は日本語の辞書・文字数制限を通さず原文をGeminiへ渡す",
+      rp.read_comment("viewer1", _zh_line + " Kappa", gemini_api_key="x",
+                      dictionary_data={"words": {"最后": "さいご"}}, exclusions_data=_rp_excl,
+                      voicevox_synthesize=_fake_vv_ok, gemini_synthesize=_record_zh_speech,
+                      emote_names=["Kappa"], max_chars_ja=3) == b"CHINESE AUDIO"
+      and len(_zh_speech_calls) == 1 and _zh_speech_calls[0][0] == _zh_line
+      and "Mandarin" in _zh_speech_calls[0][1].get("style", ""))
+check("読み上げ: 中国語の音声が作れないときは日本語音声で代読しない",
+      rp.read_comment("viewer1", _zh_line, gemini_api_key="x",
+                      dictionary_data=_rp_dict, exclusions_data=_rp_excl,
+                      voicevox_synthesize=_fake_vv_ok, gemini_synthesize=_fake_gemini_fail)
+      is None)
+
 check("英語でGeminiが落ちたらVOICEVOXにフォールバック（決定事項）",
       rp.read_comment("viewer1", "hello world", gemini_api_key="x",
                        dictionary_data=_rp_dict, exclusions_data=_rp_excl,

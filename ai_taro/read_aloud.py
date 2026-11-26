@@ -203,8 +203,8 @@ class ReadAloudWorker:
 
         threading.Thread(target=_run, daemon=True).start()
 
-    def _gemini_english(self, text, api_key):
-        return gemini_tts_client.synthesize(text, api_key=api_key, voice_name=self.english_voice)
+    def _gemini_viewer(self, text, api_key, **kwargs):
+        return gemini_tts_client.synthesize(text, api_key=api_key, voice_name=self.english_voice, **kwargs)
 
     # ------------------------------------------------------------
     # 起動・終了
@@ -329,7 +329,7 @@ class ReadAloudWorker:
                         wav = self._pipeline(
                             self.bot_nick, text, gemini_api_key=self.gemini_api_key,
                             dictionary_data=self.dictionary, exclusions_data=self.exclusions,
-                            gemini_synthesize=self._gemini_english,
+                            gemini_synthesize=self._gemini_viewer,
                             emote_names=None, max_chars_ja=0)  # 太郎自身の発言は切らない
                 else:
                     _, username, text, emote_names, max_chars = item
@@ -338,7 +338,7 @@ class ReadAloudWorker:
                     wav = self._pipeline(
                         username, text, gemini_api_key=self.gemini_api_key,
                         dictionary_data=self.dictionary, exclusions_data=self.exclusions,
-                        gemini_synthesize=self._gemini_english,
+                        gemini_synthesize=self._gemini_viewer,
                         emote_names=emote_names,
                         max_chars_ja=self.max_chars_ja if max_chars is None else max_chars)
                 if wav:

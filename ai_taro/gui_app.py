@@ -130,7 +130,7 @@ class QueueHandler(logging.Handler):
 class BotGUI:
     def __init__(self, root):
         self.root = root
-        self.root.title("AIコメント太郎 v4.66")
+        self.root.title("AIコメント太郎 v4.67")
         self.root.geometry("820x660")
         self.root.resizable(True, True)
         self.root.configure(bg="#1a1a2e")
@@ -225,7 +225,7 @@ class BotGUI:
         header = tk.Frame(self.root, bg=self.colors["bg"], pady=10)
         header.pack(fill="x", padx=16)
 
-        tk.Label(header, text="🎮  AIコメント太郎  v4.66",
+        tk.Label(header, text="🎮  AIコメント太郎  v4.67",
                  bg=self.colors["bg"], fg=self.colors["text"],
                  font=("Yu Gothic UI", 16, "bold")).pack(side="left")
 
@@ -653,7 +653,7 @@ class BotGUI:
         make_note(sec4, "お知らせ系ボットのみ指定。例: nightbot,streamelements")
 
         # 読み上げ設定（v4.57）。太郎を動かすか・読み上げるかは、画面上部の起動ボタンで選ぶ
-        make_note(sec4, "読み上げは画面上部の「▶ 太郎＋読み上げ」「▶ 読み上げだけ」で起動したときに動きます（日本語=VOICEVOX / 英語=Gemini）")
+        make_note(sec4, "読み上げは画面上部の「▶ 太郎＋読み上げ」「▶ 読み上げだけ」で動きます（日本語=VOICEVOX / 英語・中国語=Gemini）")
         make_note(sec4, "そのときは TwitchTalkApp・棒読みちゃんを起動しない（二重に読まれます）")
         make_note(sec4, "配信に乗せるには、OBSに太郎（pythonw.exe）のアプリケーション音声キャプチャが必要です")
         make_field(sec4, "読み上げの最大文字数", self.var_read_max_chars)
@@ -1090,7 +1090,7 @@ class BotGUI:
             logger.info("=" * 50)
             # 起動のしかたを記録に残す（以前は常に「VCモード」と出ていて、VCを使った日と区別できなかった）
             _mode_name = "太郎＋読み上げ" if getattr(config, 'READ_ALOUD_ENABLED', False) else "太郎だけ"
-            logger.info(f"AIコメント太郎 v4.66 を「{_mode_name}」で起動します")
+            logger.info(f"AIコメント太郎 v4.67 を「{_mode_name}」で起動します")
             usage_meter.reset()  # v4.62: 料金の概算はこの起動から数える
             logger.info(f"チャンネル: #{config.CHANNEL_NAME}")
             _engine = getattr(config, 'SPEECH_ENGINE', 'whisper')
@@ -1152,7 +1152,7 @@ class BotGUI:
                     read_aloud.start()
                     twitch.set_read_aloud_worker(read_aloud)
                     self.bot_instance["read_aloud"] = read_aloud
-                    logger.info("読み上げ: オン（日本語=VOICEVOX / 英語=Gemini TTS）")
+                    logger.info("読み上げ: オン（日本語=VOICEVOX / 英語・中国語=Gemini TTS）")
                     if getattr(config, 'TARO_VOICE_ENABLED', False):
                         logger.info(f"太郎の声: Gemini（{getattr(config, 'TARO_VOICE_NAME', '')}）")
                     else:
@@ -1534,7 +1534,7 @@ class BotGUI:
         Twitchの受信と読み上げ係を起動する。v4.66から翻訳がオンなら訳だけは投稿する。
         _run_bot の try の中から呼ばれるので、終了時の後片付け（_cleanup_bot）はそちらで行われる"""
         logger.info("=" * 50)
-        logger.info("AIコメント太郎 v4.66 を「読み上げだけ」で起動します")
+        logger.info("AIコメント太郎 v4.67 を「読み上げだけ」で起動します")
         usage_meter.reset()  # v4.62: 料金の概算はこの起動から数える
         logger.info("（AIのコメント・マイクの聞き取り・俳句/謎かけ・ギミック参加は動かしません）")
         logger.info(f"チャンネル: #{config.CHANNEL_NAME}")
@@ -1550,7 +1550,7 @@ class BotGUI:
         read_aloud.start()
         twitch.set_read_aloud_worker(read_aloud)
         self.bot_instance["read_aloud"] = read_aloud
-        logger.info("読み上げ: オン（日本語=VOICEVOX / 英語=Gemini TTS）")
+        logger.info("読み上げ: オン（日本語=VOICEVOX / 英語・中国語=Gemini TTS）")
         BotGUI._start_translator(self, config, twitch, logger)
 
         logger.info("Twitch接続を開始します...")
